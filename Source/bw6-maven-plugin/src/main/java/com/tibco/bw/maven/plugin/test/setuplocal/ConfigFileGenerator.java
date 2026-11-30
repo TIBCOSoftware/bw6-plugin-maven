@@ -370,6 +370,7 @@ public class ConfigFileGenerator
 		
 		map.put( "com.tibco.tpcl.javax.system.exports" , "" );
 		map.put( "com.tibco.bw.extensions.logback" , ""  );
+		map.put( "com.tibco.bw.extensions.logback.otel" , ""  );
 		map.put( "com.tibco.bw.thor.equinox.env" , "" );
 		map.put( "com.tibco.neo.eclipse.support.osgi" , "@3:start" );
 		map.put( "org.eclipse.osgi.compatibility.state" , "" );
