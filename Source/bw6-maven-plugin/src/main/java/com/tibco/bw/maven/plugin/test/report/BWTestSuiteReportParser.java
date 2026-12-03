@@ -14,6 +14,9 @@ import com.tibco.bw.maven.plugin.test.dto.TestSetResultDTO;
 import com.tibco.bw.maven.plugin.test.dto.TestSuiteResultDTO;
 import com.tibco.bw.maven.plugin.test.helpers.BWTestConfig;
 import com.tibco.bw.maven.plugin.test.helpers.AssertionCheckFormatter;
+import com.tibco.bw.maven.plugin.test.helpers.AssertionRowNames;
+import com.tibco.bw.maven.plugin.test.helpers.AssertionValues;
+import com.tibco.bw.maven.plugin.test.helpers.GoldOutputDiff;
 import com.tibco.bw.maven.plugin.test.helpers.TestFileParser;
 
 public class BWTestSuiteReportParser 
@@ -129,27 +132,31 @@ public class BWTestSuiteReportParser
 					
 					ProcessFileTestDetails fileDetails = new ProcessFileTestDetails();
 					fileDetails.setFileName( testcase.getTestCaseFile() );
-					fileDetails.setTotalAssertions( testcase.getAssertionsRun());
+					// AMBW-60033 : every row with a verdict (it used to be the passed ones only), and the skipped ones
+					fileDetails.setTotalAssertions( AssertionCheckFormatter.executedAssertions(testcase));
+					fileDetails.setSkipped( AssertionCheckFormatter.skippedAssertions(testcase));
 					
 					processDetails.getFileTestDetails().add(fileDetails);
 					
-					for( int assercount = 0 ; assercount < testcase.getAssertionResult().size()  ; assercount++ )
+					AssertionRowNames names = AssertionRowNames.of(testcase);
+					for( AssertionResultDTO aresult : names.rows() )
 					{
-						AssertionResultDTO aresult = (AssertionResultDTO) testcase.getAssertionResult().get(  assercount );
-						if( aresult.getAssertionStatus().equals("failed"))
+						if( AssertionCheckFormatter.isSkipped(aresult))
+						{
+							fileDetails.addSkippedAssertion(names.nameOf(aresult));
+						}
+						else if( AssertionCheckFormatter.isFailed(aresult))
 						{
 							StringBuilder assertionFailureDataBuilder = new StringBuilder();
-							String activityName = aresult.getActivityName();
-							fileDetails.addAssertionFailure(AssertionCheckFormatter.activityDisplayName(aresult));
-							if (!activityName.equals("N/A")) {
+							fileDetails.addAssertionFailure(names.nameOf(aresult));
+							if (!AssertionCheckFormatter.isRunnerError(aresult)) {
 								assertionFailureDataBuilder.append(" Assertion Failed For Activity with name "+AssertionCheckFormatter.activityLabel(aresult));
 								assertionFailureDataBuilder.append(" [Reason] - "+AssertionCheckFormatter.failureReason(aresult));
-								assertionFailureDataBuilder.append(" [Activity Output:  "+aresult.getActivityOutput()+"]");
-								assertionFailureDataBuilder.append(" [Gold Output:  "+aresult.getGoldInput()+"]");
+								appendValues(assertionFailureDataBuilder, aresult);
 							}
 							else {
 								assertionFailureDataBuilder.append(" Assertion Failed For Process ");
-								assertionFailureDataBuilder.append(" [Reason] - Could be a read input or write output error.  Please check error message on console");							
+								assertionFailureDataBuilder.append(" [Reason] - "+AssertionCheckFormatter.failureReason(aresult));
 							}
 							fileDetails.addFailureData(assertionFailureDataBuilder.toString());
 							
@@ -158,6 +165,8 @@ public class BWTestSuiteReportParser
 					
 					processDetails.incrementTotalTests();
 					packageDetails.incrementTotalTests();
+					processDetails.addSkipped(fileDetails.getSkipped());
+					packageDetails.addSkipped(fileDetails.getSkipped());
 					
 					if( testcase.getAssertionFailure() > 0 )
 					{
@@ -239,23 +248,27 @@ public class BWTestSuiteReportParser
 					
 					ProcessFileTestDetails fileDetails = new ProcessFileTestDetails();
 					fileDetails.setFileName( testCase.getTestCaseFile() );
-					fileDetails.setTotalAssertions( testCase.getAssertionsRun());
+					fileDetails.setTotalAssertions( AssertionCheckFormatter.executedAssertions(testCase));
+					fileDetails.setSkipped( AssertionCheckFormatter.skippedAssertions(testCase));
 					
 					processDetails.getFileTestDetails().add(fileDetails);
 					
-					for( int assercount = 0 ; assercount < testCase.getAssertionResult().size()  ; assercount++ )
+					AssertionRowNames names = AssertionRowNames.of(testCase);
+					for( AssertionResultDTO aresult : names.rows() )
 					{
-						AssertionResultDTO aresult = (AssertionResultDTO) testCase.getAssertionResult().get(  assercount );
-						if( aresult.getAssertionStatus().equals("failed"))
+						if( AssertionCheckFormatter.isSkipped(aresult))
+						{
+							fileDetails.addSkippedAssertion(names.nameOf(aresult));
+						}
+						else if( AssertionCheckFormatter.isFailed(aresult))
 						{
 							StringBuilder assertionFailureDataBuilder = new StringBuilder();
-							fileDetails.addAssertionFailure(AssertionCheckFormatter.activityDisplayName(aresult));
+							fileDetails.addAssertionFailure(names.nameOf(aresult));
 							assertionFailureDataBuilder.append(" Assertion Failed For Activity with name "+AssertionCheckFormatter.activityLabel(aresult));
 							assertionFailureDataBuilder.append(" in Sub-Process ["+ testsuite.getTestCaseWithProcessNameMap().get(TestFileParser.stripRowLabel(testCase.getTestCaseFile())) + "]");
 							assertionFailureDataBuilder.append(" in Test Suite ["+ testsuite.getTestSuiteName() + "]");
 							assertionFailureDataBuilder.append(" [Reason] - "+AssertionCheckFormatter.failureReason(aresult));
-							assertionFailureDataBuilder.append(" [Activity Output:  "+aresult.getActivityOutput()+"]");
-							assertionFailureDataBuilder.append(" [Gold Output:  "+aresult.getGoldInput()+"]");
+							appendValues(assertionFailureDataBuilder, aresult);
 							fileDetails.addFailureData(assertionFailureDataBuilder.toString());
 							
 						}
@@ -263,6 +276,8 @@ public class BWTestSuiteReportParser
 					
 					processDetails.incrementTotalTests();
 					testSuiteDetails.incrementTotalTests();
+					processDetails.addSkipped(fileDetails.getSkipped());
+					testSuiteDetails.addSkipped(fileDetails.getSkipped());
 					
 					if( testCase.getAssertionFailure() > 0 )
 					{
@@ -281,6 +296,28 @@ public class BWTestSuiteReportParser
 	}
 	}
 	
+	
+	/**
+	 * AMBW-60033 : the expected and actual values of a failed check, or the activity output and the expected output
+	 * of a failed Activity or Gold file assertion with their first difference.
+	 */
+	private static void appendValues( StringBuilder builder , AssertionResultDTO aresult )
+	{
+		if (AssertionCheckFormatter.isError(aresult)) {
+			return;
+		}
+		if (AssertionCheckFormatter.comparesValues(aresult)) {
+			builder.append(" [Expected:  "+AssertionValues.expected(aresult)+"]");
+			builder.append(" [Actual:  "+AssertionValues.actual(aresult)+"]");
+			return;
+		}
+		String difference = GoldOutputDiff.firstDifference(aresult.getActivityOutput(), aresult.getGoldInput());
+		if (difference != null) {
+			builder.append(" [Mismatch:  "+difference+"]");
+		}
+		builder.append(" [Activity Output:  "+aresult.getActivityOutput()+"]");
+		builder.append(" [Gold Output:  "+aresult.getGoldInput()+"]");
+	}
 	
 	public Summary getSummary() 
 	{
@@ -361,6 +398,13 @@ public class BWTestSuiteReportParser
 		public void incrementSkipped()
 		{
 			this.skipped++ ;
+		}
+		/**
+		 * @param assertions number of assertions of a test case that were not executed
+		 */
+		public void addSkipped(int assertions)
+		{
+			this.skipped += assertions;
 		}
 		public String getSuccessRate() 
 		{
@@ -454,6 +498,13 @@ public class BWTestSuiteReportParser
 		public void incrementSkipped()
 		{
 			this.skipped++ ;
+		}
+		/**
+		 * @param assertions number of assertions of a test case that were not executed
+		 */
+		public void addSkipped(int assertions)
+		{
+			this.skipped += assertions;
 		}
 		public String getSuccessRate() 
 		{
@@ -558,6 +609,13 @@ public class BWTestSuiteReportParser
 		{
 			this.skipped++;
 		}
+		/**
+		 * @param assertions number of assertions of a test case that were not executed
+		 */
+		public void addSkipped(int assertions)
+		{
+			this.skipped += assertions;
+		}
 		public String getSuccessRate() 
 		{
 			float success = 0;
@@ -615,7 +673,9 @@ public class BWTestSuiteReportParser
 		private int totalAssertions;
 		private int failures;
 		private int errors;
+		private int skipped;
 		private List<String> assertionFailures = new ArrayList<>();
+		private List<String> skippedAssertions = new ArrayList<>();
 		private List<String> failureDataList = new ArrayList<>();
 		
 		public ProcessFileTestDetails()
@@ -688,6 +748,34 @@ public class BWTestSuiteReportParser
 			failureDataList.add(failureData);
 		}
 		
+		/**
+		 * @return number of assertions of the test case that were not executed
+		 */
+		public int getSkipped() {
+			return skipped;
+		}
+
+		/**
+		 * @param skipped see {@link #getSkipped()}
+		 */
+		public void setSkipped(int skipped) {
+			this.skipped = skipped;
+		}
+
+		/**
+		 * @return names of the assertions that were not executed
+		 */
+		public List<String> getSkippedAssertions() {
+			return skippedAssertions;
+		}
+
+		/**
+		 * @param name report name of an assertion that was not executed
+		 */
+		public void addSkippedAssertion(String name) {
+			skippedAssertions.add(name);
+		}
+
 	}
 	
 
@@ -743,7 +831,21 @@ public class BWTestSuiteReportParser
 		
 		public String getSkipped()
 		{
-			return "0";
+			// AMBW-60033 : assertions that were not executed (always 0 before)
+			int totalSkipped = 0;
+			for( int count = 0 ; count < completeResult.getModuleResult().size() ; count++ )
+			{
+				TestSuiteResultDTO result = (TestSuiteResultDTO) completeResult.getModuleResult().get( count );
+				for( int i = 0 ; i < result.getTestSetResult().size() ; i++ )
+				{
+					TestSetResultDTO testset = (TestSetResultDTO) result.getTestSetResult().get( i );
+					for( int j = 0 ; j < testset.getTestCaseResult().size() ; j++ )
+					{
+						totalSkipped += AssertionCheckFormatter.skippedAssertions((TestCaseResultDTO) testset.getTestCaseResult().get( j ));
+					}
+				}
+			}
+			return String.valueOf(totalSkipped);
 		}
 		
 		public String getFailures()

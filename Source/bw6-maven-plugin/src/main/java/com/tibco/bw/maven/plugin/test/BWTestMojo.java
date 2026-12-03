@@ -88,6 +88,14 @@ public class BWTestMojo extends AbstractMojo {
     @Parameter( property = "skippedTestError" , defaultValue = "false" )
     private boolean skippedTestError;
     
+    /**
+     * AMBW-60033 : true reports every check of a multi-check or multi-assertion activity as its own test case,
+     * false reports one test case per activity assertion (the names of earlier releases). Not set: the BW
+     * runtime decides (one test case per check unless the engine runs with -Dbw.unittest.reportChecks=false).
+     */
+    @Parameter( property = "reportChecks" )
+    private Boolean reportChecks;
+    
     @Component
     ProjectDependenciesResolver resolver;
     
@@ -276,6 +284,8 @@ public class BWTestMojo extends AbstractMojo {
     	BWTestConfig.INSTANCE.setRunESMTest(runESMTest);
     	
     	BWTestConfig.INSTANCE.setResolver(resolver);
+    	
+    	BWTestConfig.INSTANCE.setReportChecks(reportChecks);
     	
     	BWTestExecutor.INSTANCE.setSkippedTestError(skippedTestError);
     	

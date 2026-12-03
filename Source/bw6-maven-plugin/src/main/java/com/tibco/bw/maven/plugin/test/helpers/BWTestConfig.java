@@ -64,6 +64,9 @@ public class BWTestConfig
 	
 	Map<String,Boolean> userESMTestSuiteNames = new HashMap<String,Boolean>();
 	
+	// AMBW-60033 : null lets the BW runtime decide between one result row per check and one per activity assertion
+	private Boolean reportChecks;
+	
 	private BWTestConfig()
 	{
 		
@@ -293,6 +296,21 @@ public class BWTestConfig
 
 	public void setEsmTestSuiteMap(String esmDir, Map<String, List<File>> esmTestSuite) {
 		this.esmTestSuiteMap.put(esmDir, esmTestSuite);
+	}
+
+	/**
+	 * @return true to ask the runtime for one result row per check, false for one row per activity assertion,
+	 *         null to let the runtime decide
+	 */
+	public Boolean getReportChecks() {
+		return reportChecks;
+	}
+
+	/**
+	 * @param reportChecks see {@link #getReportChecks()}
+	 */
+	public void setReportChecks(Boolean reportChecks) {
+		this.reportChecks = reportChecks;
 	}
 
 
