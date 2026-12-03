@@ -26,6 +26,14 @@ public class TestCaseResultDTO implements Serializable
 	private int assertionFailure;
 	
 	private int processFailures;
+	
+	// AMBW-55154 : number of activity assertions; assertions/assertionsRun/assertionFailure count checks. 0 from older runtimes
+	private int activityAssertions;
+
+	// AMBW-60033 : run time of the test case; 0 / null from older runtimes
+	private long durationMs;
+
+	private String startTime;
 
 	@XmlElement
 	public String getTestCaseFile() 
@@ -96,4 +104,50 @@ public class TestCaseResultDTO implements Serializable
 	}
 	
 	
+	@XmlElement
+	public int getActivityAssertions() 
+	{
+		return activityAssertions;
+	}
+
+	public void setActivityAssertions(int activityAssertions) 
+	{
+		this.activityAssertions = activityAssertions;
+	}
+
+	/**
+	 * @return how long the test case ran, in milliseconds; 0 when the runtime did not report it
+	 */
+	@XmlElement
+	public long getDurationMs()
+	{
+		return durationMs;
+	}
+
+	/**
+	 * @param durationMs see {@link #getDurationMs()}
+	 */
+	public void setDurationMs(long durationMs)
+	{
+		this.durationMs = durationMs;
+	}
+
+	/**
+	 * @return local start time of the test case as {@code yyyy-MM-dd'T'HH:mm:ss}, or null when the runtime
+	 *         did not report it
+	 */
+	@XmlElement
+	public String getStartTime()
+	{
+		return startTime;
+	}
+
+	/**
+	 * @param startTime see {@link #getStartTime()}
+	 */
+	public void setStartTime(String startTime)
+	{
+		this.startTime = startTime;
+	}
+
 }

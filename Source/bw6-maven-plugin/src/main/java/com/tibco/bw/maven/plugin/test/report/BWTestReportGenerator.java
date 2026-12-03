@@ -215,7 +215,7 @@ public class BWTestReportGenerator
 
     		sinkCell( sink,  String.valueOf( packageDetails.getFailures()) );
 
-    		sinkCell( sink, "0" );
+    		sinkCell( sink, String.valueOf( packageDetails.getSkipped() ) );
 
     		sinkCell( sink, packageDetails.getSuccessRate() + "%" );
 
@@ -344,7 +344,7 @@ public class BWTestReportGenerator
 
     		sinkCell( sink,  String.valueOf( testSuiteDetails.getFailures()) );
 
-    		sinkCell( sink, "0" );
+    		sinkCell( sink, String.valueOf( testSuiteDetails.getSkipped() ) );
 
     		sinkCell( sink, testSuiteDetails.getSuccessRate() + "%" );
 
@@ -372,7 +372,8 @@ public class BWTestReportGenerator
 
         sink.link( "#" + packageName + '.' + suite.getProcessName());
 
-        if ( suite.getFailures() > 0 )
+        // AMBW-60033 : a process failure is an error too
+        if ( suite.getFailures() > 0 || suite.getErrors() > 0 )
         {
             sinkIcon( "error", sink );
         }
@@ -393,7 +394,7 @@ public class BWTestReportGenerator
 
         sinkCell( sink, Integer.toString( suite.getFailures() ) );
 
-        sinkCell( sink, "0" );
+        sinkCell( sink, Integer.toString( suite.getSkipped() ) );
 
         
         sinkCell( sink, suite.getSuccessRate() + "%" );
@@ -409,7 +410,7 @@ public class BWTestReportGenerator
 
         sink.tableCell();
 
-        if ( testCase.getFailures() > 0 )
+        if ( testCase.getFailures() > 0 || testCase.getErrors() > 0 )
         {
         	showFailureProcessname = true;
         	
@@ -428,13 +429,7 @@ public class BWTestReportGenerator
 
         sinkCell(sink, testCase.getFileName() );
         
-        String text = String.valueOf(testCase.getTotalAssertions() ) + " Assertions run. ";
-        if( testCase.getAssertionFailures().size() > 0 )
-        {
-        	text = text + " Assertions failed for Activities " + testCase.getAssertionFailures().toString() ;
-        }
-       
-		sinkCell( sink, text   );
+		sinkCell( sink, testCaseText( testCase ) );
 
         sink.tableRow_();
 
@@ -664,7 +659,8 @@ public class BWTestReportGenerator
 
         sink.tableCell();
 
-        if ( testCase.getFailures() > 0 )
+        // AMBW-60033 : a test case whose process failed is not a success either
+        if ( testCase.getFailures() > 0 || testCase.getErrors() > 0 )
         {
         	showFailureProcessname = true;
         	
@@ -683,15 +679,29 @@ public class BWTestReportGenerator
 
         sinkCell(sink, testCase.getFileName() );
         
+		sinkCell( sink, testCaseText( testCase ) );
+
+        sink.tableRow_();
+
+    }
+
+    /**
+     * AMBW-60033 : "N Assertions run." (rows with a verdict), then the assertions that were not executed and the
+     * ones that failed, named as in the JUnit report.
+     */
+    private static String testCaseText( ProcessFileTestDetails testCase )
+    {
         String text = String.valueOf(testCase.getTotalAssertions() ) + " Assertions run. ";
+        if( testCase.getSkipped() > 0 )
+        {
+        	text = text + " " + testCase.getSkipped() + " Assertions not executed"
+        			+ ( testCase.getSkippedAssertions().isEmpty() ? ". " : " for Activities " + testCase.getSkippedAssertions().toString() + ". " );
+        }
         if( testCase.getAssertionFailures().size() > 0 )
         {
         	text = text + " Assertions failed for Activities " + testCase.getAssertionFailures().toString();
         }
-		sinkCell( sink, text   );
-
-        sink.tableRow_();
-
+        return text;
     }
     
     private static void constructFailureDataSection( Sink sink , ProcessFileTestDetails testCase ){

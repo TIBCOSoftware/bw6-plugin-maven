@@ -8,10 +8,9 @@ import java.io.OutputStreamWriter;
 import java.io.PrintWriter;
 import java.io.Writer;
 import java.util.ArrayList;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
+import java.util.Objects;
 import java.util.jar.Manifest;
 import java.util.logging.Logger;
 
@@ -26,18 +25,14 @@ import javax.xml.bind.JAXBException;
 import javax.xml.bind.Marshaller;
 
 import org.apache.commons.io.FileUtils;
-import org.apache.commons.lang3.StringUtils;
 import org.apache.maven.model.Dependency;
 import org.apache.maven.plugin.MojoFailureException;
+import org.apache.maven.plugin.logging.Log;
 import org.apache.maven.project.MavenProject;
 import org.glassfish.jersey.client.ClientConfig;
 import org.glassfish.jersey.filter.LoggingFilter;
 import org.glassfish.jersey.jackson.JacksonFeature;
 import org.glassfish.jersey.media.multipart.MultiPartFeature;
-import org.xmlunit.builder.DiffBuilder;
-import org.xmlunit.diff.ComparisonControllers;
-import org.xmlunit.diff.Diff;
-import org.xmlunit.diff.Difference;
 
 import com.tibco.bw.maven.plugin.osgi.helpers.ManifestParser;
 import com.tibco.bw.maven.plugin.osgi.helpers.Version;
@@ -46,15 +41,22 @@ import com.tibco.bw.maven.plugin.test.dto.AssertionResultDTO;
 import com.tibco.bw.maven.plugin.test.dto.BWTestSuiteDTO;
 import com.tibco.bw.maven.plugin.test.dto.CompleteReportDTO;
 import com.tibco.bw.maven.plugin.test.dto.ModuleInfoDTO;
+import com.tibco.bw.maven.plugin.test.dto.TestCaseDTO;
 import com.tibco.bw.maven.plugin.test.dto.TestCaseResultDTO;
 import com.tibco.bw.maven.plugin.test.dto.TestSetDTO;
 import com.tibco.bw.maven.plugin.test.dto.TestSetResultDTO;
 import com.tibco.bw.maven.plugin.test.dto.TestSuiteDTO;
 import com.tibco.bw.maven.plugin.test.dto.TestSuiteResultDTO;
+import com.tibco.bw.maven.plugin.test.helpers.AssertionCheckFormatter;
+import com.tibco.bw.maven.plugin.test.helpers.AssertionRowNames;
+import com.tibco.bw.maven.plugin.test.helpers.AssertionValues;
 import com.tibco.bw.maven.plugin.test.helpers.BWTestConfig;
-import com.tibco.bw.maven.plugin.test.helpers.GoldFileOmitFilter;
+import com.tibco.bw.maven.plugin.test.helpers.GoldOutputDiff;
+import com.tibco.bw.maven.plugin.test.helpers.NotExecutedAssertions;
 import com.tibco.bw.maven.plugin.test.helpers.TestFileParser;
+import com.tibco.bw.maven.plugin.test.report.JUnitReportWriter;
 import com.tibco.bw.maven.plugin.test.setuplocal.BWTestExecutor;
+import com.tibco.bw.maven.plugin.utils.BWFileUtils;
 import com.tibco.bw.maven.plugin.utils.BWProjectUtils;
 import com.tibco.bw.maven.plugin.utils.BWProjectUtils.MODULE;
 
@@ -62,12 +64,16 @@ public class BWTestRunner
 {
 
 	private static final String CONTEXT_ROOT = "/bwut";
+	private static final String TEST_REPORT_FILE = "bwtestreport.xml";
+	private static final String JUNIT_REPORT_FILE = "generatedJunitReport.xml";
 	private Client jerseyClient;
 	private WebTarget r;
 	private String scheme = "http";
 	private final String host;
 	private final int port;
 	File reportDir = new File( BWTestConfig.INSTANCE.getProject().getBasedir() , "target/bwtest");
+	// AMBW-60033 : JUnit timestamp of the run when the runtime does not report the start time of its test cases
+	private String runStartTimestamp;
 	
 
 	public BWTestRunner(final String host, final int port) {
@@ -97,6 +103,8 @@ public class BWTestRunner
 	public void runTests() throws MojoFailureException, Exception
 	{
 		init();
+		deleteStaleReports();
+		runStartTimestamp = JUnitReportWriter.currentTimestamp();
 		removePidFolder();
 		r.path("tests").path("enabledebug").request().get();
 		
@@ -133,6 +141,19 @@ public class BWTestRunner
         }
 
 		
+	}
+	
+	/**
+	 * AMBW-60033 : a run that stops before its reports are saved must not leave the reports of the previous run
+	 * behind, as the Studio JUnit view and CI servers would show them as the result of this run.
+	 */
+	private void deleteStaleReports() {
+		for (String name : new String[] { TEST_REPORT_FILE, JUNIT_REPORT_FILE }) {
+			File report = new File(reportDir, name);
+			if (report.exists() && !report.delete()) {
+				BWTestConfig.INSTANCE.getLogger().warn("Could not delete the test report of the previous run : " + report.getPath());
+			}
+		}
 	}
 	
 	private void removePidFolder() throws IOException {
@@ -179,6 +200,7 @@ public class BWTestRunner
 			ModuleInfoDTO minfo = getModuleInfo( project );
 			
 			suite.setModuleInfo(minfo);
+			prepareRequest(suite);
 
 	        printTestStats(suite);
 
@@ -187,6 +209,8 @@ public class BWTestRunner
 	        
 			TestSuiteResultDTO resultDTO = r.path("tests").path("runtest").request(MediaType.APPLICATION_XML).post(Entity.entity(suite, MediaType.APPLICATION_XML) , TestSuiteResultDTO.class);
 			if( null != resultDTO ){
+				completeResult(suite, resultDTO);
+				addTestFileErrors(resultDTO, loader.getTestFileErrors());
 				int failures = printTestResults(resultDTO, suite, project);
 				result.getModuleResult().add(resultDTO);
 				
@@ -213,11 +237,13 @@ public class BWTestRunner
 			ModuleInfoDTO minfo = getModuleInfoFromESM( project );
 			
 			suite.setModuleInfo(minfo);
+			prepareRequest(suite);
 			
 			printTestStats(suite);
 			
 			TestSuiteResultDTO resultDTO = r.path("tests").path("runtest").request(MediaType.APPLICATION_XML).post(Entity.entity(suite, MediaType.APPLICATION_XML) , TestSuiteResultDTO.class);
 			if( null != resultDTO ){
+				completeResult(suite, resultDTO);
 				int failures = printTestResults(resultDTO, suite, null);
 				result.getModuleResult().add(resultDTO);
 				
@@ -228,6 +254,129 @@ public class BWTestRunner
 			}
 			
 		
+	}
+	
+	/**
+	 * AMBW-60033 : tells the runtime that this plugin reads one row per check with its values and a skipped row
+	 * per assertion that was not executed (report contract 2), and passes the reportChecks parameter.
+	 */
+	private static void prepareRequest( TestSuiteDTO suite )
+	{
+		suite.setReportContract(TestSuiteDTO.REPORT_CONTRACT);
+		suite.setReportChecks(BWTestConfig.INSTANCE.getReportChecks());
+		BWTestConfig.INSTANCE.getLogger().debug("Requesting test results with report contract " + suite.getReportContract()
+				+ ", reportChecks " + (suite.getReportChecks() == null ? "(runtime default)" : suite.getReportChecks()));
+	}
+
+	/**
+	 * AMBW-60033 : logs every result row received from the runtime (debug) and, when the runtime only counts the
+	 * declared assertions it did not execute (older runtimes), adds a skipped row for each of them so that the
+	 * reports can name them.
+	 */
+	private static void completeResult( TestSuiteDTO suite , TestSuiteResultDTO resultDTO )
+	{
+		Log log = BWTestConfig.INSTANCE.getLogger();
+		for( int i = 0 ; i < resultDTO.getTestSetResult().size() ; i++ )
+		{
+			TestSetResultDTO testset = (TestSetResultDTO) resultDTO.getTestSetResult().get( i );
+			for( int j = 0 ; j < testset.getTestCaseResult().size() ; j++ )
+			{
+				TestCaseResultDTO testcase = (TestCaseResultDTO) testset.getTestCaseResult().get( j );
+				if( log.isDebugEnabled() )
+				{
+					logResultRows( log , testset , testcase );
+				}
+				int added = NotExecutedAssertions.addMissingRows( findDeclaredTestCase( suite , i , j , testset , testcase ) , testcase );
+				if( added > 0 )
+				{
+					log.debug( "Test case " + testcase.getTestCaseFile() + " : " + added
+							+ " assertion(s) without a result reported as not executed (the BW runtime only counted them)" );
+				}
+			}
+		}
+	}
+
+	private static void logResultRows( Log log , TestSetResultDTO testset , TestCaseResultDTO testcase )
+	{
+		log.debug( "Result of test case " + testcase.getTestCaseFile() + " for process " + testset.getProcessName()
+				+ " : assertions=" + testcase.getAssertions() + ", assertionsRun=" + testcase.getAssertionsRun()
+				+ ", assertionFailure=" + testcase.getAssertionFailure() + ", processFailures=" + testcase.getProcessFailures()
+				+ ", activityAssertions=" + testcase.getActivityAssertions() + ", durationMs=" + testcase.getDurationMs()
+				+ ", startTime=" + testcase.getStartTime() );
+		int index = 0;
+		for( Object item : testcase.getAssertionResult() )
+		{
+			if( !(item instanceof AssertionResultDTO) )
+			{
+				continue;
+			}
+			AssertionResultDTO row = (AssertionResultDTO) item;
+			log.debug( "  row " + (++index) + " : activity=" + row.getActivityName()
+					+ ", assertion=" + row.getAssertionIndex() + (row.getAssertionLabel() != null ? " [" + row.getAssertionLabel() + "]" : "")
+					+ ", check=" + row.getAssertionCheckIndex() + (row.getCheckName() != null ? " [" + row.getCheckName() + "]" : "")
+					+ ", checkIndex=" + row.getCheckIndex() + ", status=" + row.getAssertionStatus()
+					+ ", expected=" + row.getExpected() + ", actual=" + row.getActual()
+					+ ", errorType=" + row.getErrorType() + ", mode=" + row.getAssertionMode() + ", direction=" + row.getDirection()
+					+ ", execution=" + row.getExecutionIndex() + ", iteration=" + row.getIteration()
+					+ ", location=" + row.getLocation() + ", instance=" + row.getInstanceId() + ", message=" + row.getMessage() );
+		}
+	}
+
+	/** The runtime answers the test sets and test cases in the order they were sent. */
+	private static TestCaseDTO findDeclaredTestCase( TestSuiteDTO suite , int setIndex , int caseIndex , TestSetResultDTO testset , TestCaseResultDTO testcase )
+	{
+		if( setIndex >= suite.getTestSetList().size() )
+		{
+			return null;
+		}
+		TestSetDTO set = (TestSetDTO) suite.getTestSetList().get( setIndex );
+		if( !Objects.equals( set.getProcessName() , testset.getProcessName() ) || caseIndex >= set.getTestCaseList().size() )
+		{
+			return null;
+		}
+		TestCaseDTO declared = (TestCaseDTO) set.getTestCaseList().get( caseIndex );
+		return Objects.equals( declared.getTestCaseFile() , testcase.getTestCaseFile() ) ? declared : null;
+	}
+
+	/**
+	 * AMBW-60033 : a test file that could not be read becomes a failed test case of its process, with an error row,
+	 * so that the reports show it and the build fails.
+	 */
+	@SuppressWarnings("unchecked")
+	private static void addTestFileErrors( TestSuiteResultDTO resultDTO , List<AssertionsLoader.TestFileError> errors )
+	{
+		for( AssertionsLoader.TestFileError error : errors )
+		{
+			String processName = error.getProcessName() != null ? error.getProcessName()
+					: BWFileUtils.getFileNameWithoutExtn( error.getFile().getName() );
+			TestSetResultDTO testset = null;
+			for( Object item : resultDTO.getTestSetResult() )
+			{
+				if( item instanceof TestSetResultDTO && processName.equals( ((TestSetResultDTO) item).getProcessName() ) )
+				{
+					testset = (TestSetResultDTO) item;
+					break;
+				}
+			}
+			if( testset == null )
+			{
+				testset = new TestSetResultDTO();
+				testset.setProcessName( processName );
+				testset.setPackageName( BWFileUtils.getFileNameWithoutExtn( processName ) );
+				resultDTO.getTestSetResult().add( testset );
+			}
+			AssertionResultDTO row = new AssertionResultDTO();
+			row.setActivityName( AssertionRowNames.RUNNER_ERROR_ACTIVITY );
+			row.setInstanceId( AssertionRowNames.RUNNER_ERROR_ACTIVITY );
+			row.setAssertionStatus( AssertionCheckFormatter.STATUS_FAILED );
+			row.setErrorType( AssertionCheckFormatter.INVALID_TEST_FILE );
+			row.setMessage( "Test file " + error.getFile().getName() + " could not be read : " + error.getMessage() );
+			TestCaseResultDTO testcase = new TestCaseResultDTO();
+			testcase.setTestCaseFile( error.getLocation() );
+			testcase.setProcessFailures( 1 );
+			testcase.getAssertionResult().add( row );
+			testset.getTestCaseResult().add( testcase );
+		}
 	}
 	
 	private ModuleInfoDTO getModuleInfo( MavenProject module )
@@ -297,7 +446,7 @@ public class BWTestRunner
 
 			
 			reportDir.mkdirs();
-			File resultFile = new File( reportDir , "bwtestreport.xml");
+			File resultFile = new File( reportDir , TEST_REPORT_FILE);
 			
 			JAXBContext jaxbContext = JAXBContext.newInstance(CompleteReportDTO.class);
 			Marshaller jaxbMarshaller = jaxbContext.createMarshaller();
@@ -308,9 +457,12 @@ public class BWTestRunner
 			jaxbMarshaller.marshal(resultDTO, resultFile);
 			//jaxbMarshaller.marshal(resultDTO, System.out);
 			
-			File generatedResultFile = new File( reportDir , "generatedJunitReport.xml");
+			File generatedResultFile = new File( reportDir , JUNIT_REPORT_FILE);
+			JUnitReportWriter writer = new JUnitReportWriter();
+			writer.setHostname(host);
+			writer.setDefaultTimestamp(runStartTimestamp);
 			GeneratejunitReport obj = new GeneratejunitReport();
-			obj.genereateReport(resultFile.getPath(), generatedResultFile.getPath());
+			obj.genereateReport(resultFile.getPath(), generatedResultFile.getPath(), writer);
 
 		      } catch (JAXBException e) {
 			e.printStackTrace();
@@ -344,6 +496,8 @@ public class BWTestRunner
 		int totalNoOfAssertions = 0;
 		int totalSuccessAssertions =0;
 		int totalAssertionFailure=0;
+		// AMBW-55154 : -1 once a test case does not report its activity assertions (older runtime)
+		int totalActivityAssertions = 0;
 		int finalResult = 0;
 		TestCaseResultDTO testcase = null;
 		
@@ -378,7 +532,6 @@ public class BWTestRunner
 				{
 					failure= failure + testcase.getAssertionFailure();
 					isFailed = true;
-					totalfailure++;
 					if(suite.isShowFailureDetails()){
 						printFailureDetails(testcase,testcase.getTestCaseFile(),testset.getProcessName(),"");
 					}
@@ -388,6 +541,10 @@ public class BWTestRunner
 //					processFilure++;
 //					totalProcessFailure++;
 					isFailed = true;
+				}
+				// AMBW-60033 : a test case with failed assertions and a process failure is one failed test case
+				if( isFailed )
+				{
 					totalfailure++;
 				}
 				if( testcase.getAssertionsRun()>0)
@@ -400,25 +557,23 @@ public class BWTestRunner
 					totalAssertionFailure = totalAssertionFailure+testcase.getAssertionFailure();
 				}
 				totalNoOfAssertions = totalNoOfAssertions+testcase.getAssertions();
+				totalActivityAssertions = AssertionCheckFormatter.sumActivityAssertions(totalActivityAssertions, testcase.getActivityAssertions());
 				totaltests++;
 
 				// AMBW-46991 BEGINS
-				int currSkipped = testcase.getAssertions() - (testcase.getAssertionsRun() + testcase.getAssertionFailure());
-				if (testcase.getAssertions() < testcase.getProcessFailures()) {
-					currSkipped = 0;
-				}
-				if (currSkipped > 0) {
-					skipped = skipped + currSkipped;
-				}
+				// AMBW-60033 : the skipped rows, else the count; never negative when a loop reported more rows than assertions
+				int currSkipped = AssertionCheckFormatter.skippedAssertions(testcase);
+				skipped = skipped + currSkipped;
 				// AMBW-46991 ENDS
 				
 				processFileBuilder.append("\n" +"Test case run: "+testcase.getTestCaseFile()+"\t");
 				processFileBuilder.append("\nTest Case: "+(isFailed ? "Failed":"Passed"));
-				processFileBuilder.append("\nTotal Assertion: "+testcase.getAssertions());
+				processFileBuilder.append("\nTotal Assertion: "+testcase.getAssertions()+AssertionCheckFormatter.assertionCountSuffix(testcase.getAssertions(), testcase.getActivityAssertions()));
 				processFileBuilder.append("\tAssertion Success: "+testcase.getAssertionsRun());
 				processFileBuilder.append("\tAssertion Failure: "+testcase.getAssertionFailure());
 				processFileBuilder.append("\tTest Errors: "+testcase.getProcessFailures());
 				processFileBuilder.append("\tAssertion Skipped: "+currSkipped);
+				appendRowSummaries(processFileBuilder, testcase);
 				if(!isFailed) {
 					totalsuccess++;
 				}
@@ -434,9 +589,8 @@ public class BWTestRunner
 		builder.append("Total: "+totaltests +"\tPassed: "+totalsuccess+"\tFailed: "+totalfailure);
 //		builder.append( "Success : " + totalsuccess + "    Failure : " + totalfailure  + "    Skipped : " + totalSkipped + "    Errors : " + totalProcessFailure);
        
-		int totSkipped = totalNoOfAssertions-totalSuccessAssertions-totalAssertionFailure;
 		builder.append( "\n\nTest Assertion Summary: \n");
-		builder.append("Total: "+totalNoOfAssertions +"\tSuccess: "+totalSuccessAssertions+"\tFailure: "+totalAssertionFailure+ "\tSkipped: " + totSkipped);
+		builder.append("Total: "+totalNoOfAssertions+AssertionCheckFormatter.assertionCountSuffix(totalNoOfAssertions, totalActivityAssertions) +"\tSuccess: "+totalSuccessAssertions+"\tFailure: "+totalAssertionFailure+ "\tSkipped: " + totalSkipped);
 		
 		BWTestConfig.INSTANCE.getLogger().info( builder.toString() );
 //		
@@ -464,6 +618,8 @@ public class BWTestRunner
 		int totalNoOfAssertions = 0;
 		int totalSuccessAssertions =0;
 		int totalAssertionFailure=0;
+		// AMBW-55154 : -1 once a test case does not report its activity assertions (older runtime)
+		int totalActivityAssertions = 0;
 		int finalResult = 0;
 		int totalSkipped = 0;
 		int totaltests = 0;
@@ -517,7 +673,6 @@ public class BWTestRunner
 				if (testCase.getAssertionFailure() > 0) {
 					failure= failure+testCase.getAssertionFailure();
 					isFailed = true;
-					totalfailure++;
 					if (TestFileParser.INSTANCE.getshowFailureDetails()) {
 						printFailureDetails(testCase,
 								testCase.getTestCaseFile(),
@@ -528,9 +683,12 @@ public class BWTestRunner
 				if (testCase.getProcessFailures() > 0) {
 					//processFilure++;
 					//totalProcessFailure++;
-					totalfailure++;
 					isFailed = true;
 
+				}
+				// AMBW-60033 : a test case with failed assertions and a process failure is one failed test case
+				if (isFailed) {
+					totalfailure++;
 				} 
 				if (testCase.getAssertionsRun() > 0) {
 					//success = success + testCase.getAssertionsRun();
@@ -544,23 +702,21 @@ public class BWTestRunner
 				}
 				
 				totalNoOfAssertions = totalNoOfAssertions+testCase.getAssertions();
+				totalActivityAssertions = AssertionCheckFormatter.sumActivityAssertions(totalActivityAssertions, testCase.getActivityAssertions());
 				totaltests++;
 				
-				int currSkipped = testCase.getAssertions() - (testCase.getAssertionsRun() + testCase.getAssertionFailure());
-				if(testCase.getAssertions() <  testCase.getProcessFailures()) {
-					currSkipped = 0;
-				}
-				if (currSkipped > 0) {
-					skipped = skipped + currSkipped;
-				}
+				int currSkipped = AssertionCheckFormatter.skippedAssertions(testCase);
+				skipped = skipped + currSkipped;
 				
 				processFileBuilder.append("\n" +"Test case run: "+testCase.getTestCaseFile()+"\t");
 				processFileBuilder.append("\nTest Case: "+(isFailed ? "Failed":"Passed"));
-				processFileBuilder.append("\nTotal Assertion: "+testCase.getAssertions());
+				processFileBuilder.append("\nTotal Assertion: "+testCase.getAssertions()+AssertionCheckFormatter.assertionCountSuffix(testCase.getAssertions(), testCase.getActivityAssertions()));
 				processFileBuilder.append("\tAssertion Success: "+testCase.getAssertionsRun()+"\t");
 				processFileBuilder.append("Assertion Failure: "+testCase.getAssertionFailure()+"\t");
 				processFileBuilder.append("Test Errors: "+testCase.getProcessFailures()+"\t");
-				processFileBuilder.append("Assertion Skipped: "+currSkipped+"\t\n");
+				processFileBuilder.append("Assertion Skipped: "+currSkipped+"\t");
+				appendRowSummaries(processFileBuilder, testCase);
+				processFileBuilder.append("\n");
 				
 				if(!isFailed) {
 					totalsuccess++;
@@ -579,9 +735,8 @@ public class BWTestRunner
 		builder.append( "\n\nTest Case Summary : \n");
 		builder.append("Total: "+totaltests +"\tPassed: "+totalsuccess+"\tFailed: "+totalfailure);
 
-		int totSkipped = totalNoOfAssertions-totalSuccessAssertions-totalAssertionFailure;
 		builder.append( "\n\nTest Assertion Summary: \n");
-		builder.append("Total: "+totalNoOfAssertions +"\tSuccess: "+totalSuccessAssertions+"\tFailure: "+totalAssertionFailure+ "\tSkipped: " + totSkipped);
+		builder.append("Total: "+totalNoOfAssertions+AssertionCheckFormatter.assertionCountSuffix(totalNoOfAssertions, totalActivityAssertions) +"\tSuccess: "+totalSuccessAssertions+"\tFailure: "+totalAssertionFailure+ "\tSkipped: " + totalSkipped);
 		
 		builder.append("\n");
 		BWTestConfig.INSTANCE.getLogger().info(builder.toString());
@@ -596,134 +751,65 @@ public class BWTestRunner
 	}
 
 	
+	/**
+	 * Logs the Fault Data of every failed row of a test case. AMBW-60033 : shows the expected and actual values of a
+	 * failed check (never an XPath expression), and no longer rewrites the row, whose activity output used to be
+	 * replaced by an element name in bwtestreport.xml and in the HTML report.
+	 */
 	private void printFailureDetails(TestCaseResultDTO testcase,String testCaseFile, String subProcessName, String testSuiteName) {
-		for(int k = 0 ; k < testcase.getAssertionResult().size() ; k++){
-			AssertionResultDTO assertion =  (AssertionResultDTO) testcase.getAssertionResult().get(k);
-			if(!"passed".equals(assertion.getAssertionStatus())) {
-				String inputValue = assertion.getActivityOutput();
-				if(assertion.getAssertionMode().equals("Primitive") ){
-					if (assertion.getStartElementNameTag() != null && inputValue.startsWith(assertion.getStartElementNameTag())) {
-						inputValue = StringUtils.substringBetween(inputValue, assertion.getStartElementNameTag(), assertion.getEndElementNameTag());
-						inputValue = inputValue!=null? inputValue:assertion.getActivityOutput();
-						if(inputValue!= null && inputValue.contains(assertion.getStartElementNameTag())){
-							inputValue = StringUtils.substringAfter(inputValue, assertion.getStartElementNameTag());
-						}
-					    if(null != assertion.getStartElementNameTag() && null != assertion.getEndElementNameTag()) {
-					    	inputValue = assertion.getStartElementNameTag().concat(inputValue!= null ? inputValue : "").concat(assertion.getEndElementNameTag());
-					    	assertion.setActivityOutput(inputValue);
-					    }
-					}
-				    else {
-						String goldinput = assertion.getGoldInput();
-						if (goldinput != null) {
-							if (goldinput.startsWith("<")) {
-								inputValue = StringUtils.substringBetween(goldinput, "<", ">");
-								String goldInput = StringUtils.substringBetween(goldinput, ">", "<");
-								assertion.setGoldInput(goldInput);
-							}
-						}
-						assertion.setActivityOutput(inputValue);
-				    }
-				}
-				else{
-					inputValue = assertion.getActivityOutput();
-				}
+		for (AssertionResultDTO assertion : AssertionRowNames.of(testcase).rows()) {
+			if (!AssertionCheckFormatter.isFailed(assertion)) {
+				continue;
+			}
+			StringBuilder assertionFileBuilder = new StringBuilder();
+			assertionFileBuilder.append("-----------------------------------------------------Fault Data---------------------------------------------------------------------\n");
+			assertionFileBuilder.append(" Assertion Failed For Activity with name "+AssertionCheckFormatter.activityLabel(assertion));
+			assertionFileBuilder.append(" in Process/Sub-Process ["+subProcessName+"]");
+			if(null != testSuiteName && !testSuiteName.isEmpty()){
+				assertionFileBuilder.append(" in TestSuite ["
+						+ testSuiteName + "]");
+			}
+			assertionFileBuilder.append(" for TestCase File ["+testCaseFile+"]");
+			assertionFileBuilder.append(" [Reason] - "+AssertionCheckFormatter.failureReason(assertion));
+			assertionFileBuilder.append("\n");
 
-				StringBuilder assertionFileBuilder = new StringBuilder();
-				assertionFileBuilder.append("-----------------------------------------------------Fault Data---------------------------------------------------------------------\n");
-				assertionFileBuilder.append(" Assertion Failed For Activity with name "+"["+assertion.getActivityName()+"]");
-				assertionFileBuilder.append(" in Process/Sub-Process ["+subProcessName+"]");
-				if(null != testSuiteName && !testSuiteName.isEmpty()){
-					assertionFileBuilder.append(" in TestSuite ["
-							+ testSuiteName + "]");	
-				}
-				assertionFileBuilder.append(" for TestCase File ["+testCaseFile+"]");
-				assertionFileBuilder.append(" [Reason] - Validation failed against Gold file. Please compare Activity output against Gold output values");
+			if (AssertionCheckFormatter.isError(assertion)) {
+				// the reason already tells why the assertion could not be evaluated
+			}
+			else if (AssertionCheckFormatter.comparesValues(assertion)) {
+				assertionFileBuilder.append(" [Expected:  "+AssertionValues.expected(assertion)+"]");
+				assertionFileBuilder.append(" [Actual:  "+AssertionValues.actual(assertion)+"]");
 				assertionFileBuilder.append("\n");
-
-				String cause = null;
-				if (isXmlContent(inputValue)) {
-					cause = doXmlDiff(inputValue, assertion.getGoldInput());
-				}
+			}
+			else {
+				String cause = GoldOutputDiff.describe(assertion.getActivityOutput(), assertion.getGoldInput());
 				if (cause != null) {
 					assertionFileBuilder.append(" Potential Cause -->  ");
 					assertionFileBuilder.append(cause);
-					assertionFileBuilder.append("\n");
 				}
 				else {
-					if (inputValue.equals(assertion.getGoldInput())) {
-						assertionFileBuilder.append(" [Activity Output does not match ");
-						if (assertion.getGoldInput() != null)
-							assertionFileBuilder.append(" [Gold Output:  "+assertion.getGoldInput()+"]");
-						else
-							assertionFileBuilder.append(" Gold Output ]");
-							assertionFileBuilder.append("\n");						
-					}
-					else {
-						assertionFileBuilder.append(" [Activity Output:  "+inputValue+"]");
-						assertionFileBuilder.append(" [Gold Output:  "+assertion.getGoldInput()+"]");
-						assertionFileBuilder.append("\n");		
-					}
+					assertionFileBuilder.append(" [Activity Output:  "+assertion.getActivityOutput()+"]");
+					assertionFileBuilder.append(" [Gold Output:  "+assertion.getGoldInput()+"]");
 				}
-
-				BWTestConfig.INSTANCE.getLogger().error(assertionFileBuilder.toString());
+				assertionFileBuilder.append("\n");
 			}
+
+			BWTestConfig.INSTANCE.getLogger().error(assertionFileBuilder.toString());
 		}
 	}
 		
-	
-
-
-	private boolean isXmlContent(String inputValue) {
-		if (inputValue != null && inputValue.startsWith("<"))
-			return true;
-		return false;
-	}
-
-
-	private String doXmlDiff(String inputValue, String goldInput) {
-
-        Diff myDiff;
-		try {
-			DiffBuilder diffBuilder = DiffBuilder
-			  .compare(goldInput)
-			  .withTest(inputValue)
-			  .ignoreComments()
-			  .ignoreWhitespace()
-			  .withComparisonController(ComparisonControllers.StopWhenDifferent);
-
-			// BWCE-9093 : keep the reported diff in step with the engine-side assertion,
-			// which skips the fields the user marked as omitted in the Gold Input file.
-			Set<String> omittedPaths = GoldFileOmitFilter.collectOmittedPaths(goldInput);
-			if (!omittedPaths.isEmpty()) {
-				BWTestConfig.INSTANCE.getLogger().debug("Omitting " + omittedPaths.size()
-						+ " field(s) from the Gold file comparison : " + omittedPaths);
-				diffBuilder = diffBuilder
-						.withNodeFilter(GoldFileOmitFilter.nodeFilter(omittedPaths))
-						.withAttributeFilter(GoldFileOmitFilter.attributeFilter());
+	/**
+	 * AMBW-60033 : one line per row that did not pass, named as in the JUnit report, with the expected and actual
+	 * values of a failed check.
+	 */
+	private static void appendRowSummaries( StringBuilder builder , TestCaseResultDTO testcase )
+	{
+		AssertionRowNames names = AssertionRowNames.of(testcase);
+		for (AssertionResultDTO row : names.rows()) {
+			if (!AssertionCheckFormatter.isPassed(row)) {
+				builder.append("\n\t").append(AssertionCheckFormatter.rowSummary(names.nameOf(row), row));
 			}
-
-			myDiff = diffBuilder.build();
-		} catch (Exception e) {
-			return null;
 		}
-
-        Iterator<Difference> iter = myDiff.getDifferences().iterator();
-        int size = 0;
-        StringBuilder result = new StringBuilder();
-        while (iter.hasNext()) {
-        	result.append(iter.next().toString());
-            result.append(System.lineSeparator() );
-            size++;
-        }
-
-        if (size == 0) {
-        	// Nothing left to report once the omitted fields are discarded - let the
-        	// caller fall back to printing the raw Activity and Gold output.
-        	return null;
-        }
-
-        return result.toString();
 	}
 
 

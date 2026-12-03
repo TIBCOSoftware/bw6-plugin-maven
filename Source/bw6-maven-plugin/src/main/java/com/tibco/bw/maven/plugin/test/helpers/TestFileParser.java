@@ -138,7 +138,8 @@ public class TestFileParser {
 								{
 									
 									if(!disableAssertions){
-											if(null != cEl.getAttributes().getNamedItem("goldOutputFromFile") && "true".equals(cEl.getAttributes().getNamedItem("goldOutputFromFile").getNodeValue())){
+											if((null != cEl.getAttributes().getNamedItem("goldOutputFromFile") && "true".equals(cEl.getAttributes().getNamedItem("goldOutputFromFile").getNodeValue()))
+													|| hasGoldFileItem(cEl)){
 												assertionMode = "ActivityWithGoldFile";
 											}
 											else if(null != cEl.getAttributes().getNamedItem("assertionType") && "Activity".equals(cEl.getAttributes().getNamedItem("assertionType").getNodeValue())){
@@ -598,32 +599,42 @@ public class TestFileParser {
 		String goldRelativePath;
 	}
 
+	/**
+	 * AMBW-60033 : an activity with several assertions keeps one {@code <Assertion>} whose Expression combines
+	 * the {@code <AssertionItem>} children. When one of them compares with a Gold file, the gold path of the
+	 * combined Expression is resolved like the one of a Gold file assertion.
+	 */
+	private static boolean hasGoldFileItem(Element assertion)
+	{
+		NodeList children = assertion.getChildNodes();
+		for (int i = 0; i < children.getLength(); i++) {
+			Node child = children.item(i);
+			if (child instanceof Element && "AssertionItem".equals(child.getNodeName())
+					&& "true".equals(((Element) child).getAttribute("goldOutputFromFile"))) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	private void setGoldData(String assertionMode, String expression, AssertionDTO ast, String inputFile) throws Exception {
 		switch(assertionMode){
 		case "Primitive":
-				String goldValueWithElement = StringUtils.substringBetween(expression, "test=\"", "\">");
-				String goldValue = StringUtils.substringAfter(goldValueWithElement, "=");
-				if (goldValue == null) {
-					showFailureDetails = false;
+				// AMBW-60033 : the gold value is shown as the expected value of a failed assertion, so only a
+				// literal is kept (n/a for an XPath or a function call). A test without a comparison leaves this
+				// assertion without gold data; it used to switch the failure details off for the whole build.
+				String[] operands = AssertionValues.splitComparison(XmlText.unescape(StringUtils.substringBetween(expression, "test=\"", "\">")));
+				if (operands == null) {
 					return;
 				}
-				if(goldValue.contains("'")){
-					goldValue = StringUtils.substringBetween(goldValue, "'");
+				String goldValue = AssertionValues.goldLiteral(operands[1]);
+				if (goldValue == null) {
+					goldValue = AssertionValues.NOT_AVAILABLE;
 				}
-				if(goldValue.equals("xsd:boolean(1)") || goldValue.equals("xsd:boolean(0)")){
-					String temp = StringUtils.substringBetween(goldValue, "(", ")");
-					if(temp.equals("1")){
-						goldValue = "true";
-					}
-					else{
-						goldValue = "false";
-					}
-				}
-				String elementNameString = StringUtils.substringBefore(goldValueWithElement, "=");
-				String[] elementNameArray = StringUtils.split(elementNameString, "/");
-				String elementName = elementNameArray[elementNameArray.length-1];
-				if(elementName.contains(")")){
-					elementName = StringUtils.removeEnd(elementName, ")");
+				String elementName = AssertionValues.elementName(operands[0]);
+				if (elementName == null) {
+					ast.setGoldInput(goldValue);
+					return;
 				}
 				String startElementTag = "<".concat(elementName).concat(">");
 				String endElementTag = "</".concat(elementName).concat(">");
