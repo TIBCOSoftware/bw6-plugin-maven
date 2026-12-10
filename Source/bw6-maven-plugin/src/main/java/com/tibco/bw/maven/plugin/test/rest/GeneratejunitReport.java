@@ -9,8 +9,8 @@ import org.apache.velocity.VelocityContext;
 import org.apache.velocity.app.VelocityEngine;
 import org.apache.velocity.context.Context;
 import org.apache.velocity.runtime.resource.loader.ClasspathResourceLoader;
-import org.jdom.Document;
-import org.jdom.input.SAXBuilder;
+import org.jdom2.Document;
+import org.jdom2.input.SAXBuilder;
 
 public class GeneratejunitReport {
 	public void genereateReport(String input, String output) {
@@ -22,6 +22,11 @@ public class GeneratejunitReport {
 		    Document root = null;
 		    try {
 		      SAXBuilder builder = new SAXBuilder();
+		      // Guard against XXE (CVE-2021-33813): no DOCTYPE, no external entities
+		      builder.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+		      builder.setFeature("http://xml.org/sax/features/external-general-entities", false);
+		      builder.setFeature("http://xml.org/sax/features/external-parameter-entities", false);
+		      builder.setExpandEntities(false);
 		      String inputFile = input;
 		      root = builder.build(inputFile);
 		    } catch (Exception ee) {
