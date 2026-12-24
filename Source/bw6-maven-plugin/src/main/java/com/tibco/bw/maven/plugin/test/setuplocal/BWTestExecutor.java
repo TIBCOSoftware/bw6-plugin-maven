@@ -37,6 +37,7 @@ public class BWTestExecutor
 	boolean independentComponentStartup;
 	boolean skippedTestError;
 	String customArgEngine;
+	int bwDebuggerPort;
 	MavenSession session;
 	ProjectDependenciesResolver resolver;
 	
@@ -262,8 +263,51 @@ public class BWTestExecutor
 
 	private void runEngine() throws Exception
 	{
-		EngineRunner runner = new EngineRunner(BWTestExecutor.INSTANCE.getEngineStartupWaitTime(), BWTestExecutor.INSTANCE.getOsgiCommands());
-		runner.run();
+		int bwDebuggerPort = BWTestExecutor.INSTANCE.getBwDebuggerPort();
+		int startupWaitTime = effectiveStartupWaitTime(BWTestExecutor.INSTANCE.getEngineStartupWaitTime(), bwDebuggerPort);
+		if( bwDebuggerPort > 0 )
+		{
+			BWTestConfig.INSTANCE.getLogger().info("## BW debugger port " + bwDebuggerPort + ": the BW Engine starts the application only after TIBCO Business Studio's BW debugger connects to this port. Waiting up to " + startupWaitTime + " minutes (engineStartupWaitTime plus " + BW_DEBUGGER_STARTUP_WAIT_MINUTES + " minutes for the debugger to connect). The port listens on all network interfaces. ##");
+		}
+		EngineRunner runner = new EngineRunner(startupWaitTime, BWTestExecutor.INSTANCE.getOsgiCommands());
+		try
+		{
+			runner.run();
+		}
+		catch( EngineProcessException e )
+		{
+			if( bwDebuggerPort > 0 )
+			{
+				throw new EngineProcessException("Failed to start BW Engine. With bwDebuggerPort " + bwDebuggerPort + ", the application starts only after a BW debugger connects to that port (waited up to " + startupWaitTime + " minutes). Please see logs for more details");
+			}
+			throw e;
+		}
+	}
+
+	/** Minutes added to engineStartupWaitTime when bwDebuggerPort is set: the engine itself waits for the BW debugger without a time limit. */
+	static final int BW_DEBUGGER_STARTUP_WAIT_MINUTES = 10;
+
+	/** The engine startup wait in minutes: engineStartupWaitTime, plus BW_DEBUGGER_STARTUP_WAIT_MINUTES when bwDebuggerPort is set. */
+	static int effectiveStartupWaitTime( int engineStartupWaitTime, int bwDebuggerPort )
+	{
+		return bwDebuggerPort > 0 ? engineStartupWaitTime + BW_DEBUGGER_STARTUP_WAIT_MINUTES : engineStartupWaitTime;
+	}
+
+	/**
+	 * Checks bwDebuggerPort against engineDebugPort: returns null when it is valid, otherwise the reason. 0 means
+	 * no BW debugger.
+	 */
+	public static String bwDebuggerPortProblem( int bwDebuggerPort, int engineDebugPort )
+	{
+		if( bwDebuggerPort < 0 || bwDebuggerPort > 65535 )
+		{
+			return "bwDebuggerPort must be from 1 to 65535, or 0 to leave the BW debugger off. It is " + bwDebuggerPort + ".";
+		}
+		if( bwDebuggerPort > 0 && bwDebuggerPort == engineDebugPort )
+		{
+			return "bwDebuggerPort must differ from engineDebugPort (" + engineDebugPort + "), which the tests use.";
+		}
+		return null;
 	}
 	
 	private void runTests() throws MojoFailureException , Exception
@@ -336,6 +380,14 @@ public class BWTestExecutor
 
 	public void setCustomArgEngine(String customArgEngine) {
 		this.customArgEngine = customArgEngine;
+	}
+
+	public int getBwDebuggerPort() {
+		return bwDebuggerPort;
+	}
+
+	public void setBwDebuggerPort(int bwDebuggerPort) {
+		this.bwDebuggerPort = bwDebuggerPort;
 	}
 
 	

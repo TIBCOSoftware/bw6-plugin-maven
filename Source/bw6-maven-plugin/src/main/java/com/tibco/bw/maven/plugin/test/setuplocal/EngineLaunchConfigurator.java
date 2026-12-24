@@ -68,7 +68,13 @@ public class EngineLaunchConfigurator
 		}
 		
 		List<String> list =  readArguments( reader, customPropertyList );
-		
+
+		int bwDebuggerPort = BWTestExecutor.INSTANCE.getBwDebuggerPort();
+		if( bwDebuggerPort > 0 && isPropertySet( customPropertyList, BW_DEBUGGER_PORT_PROPERTY ) )
+		{
+			BWTestConfig.INSTANCE.getLogger().warn( "bwDebuggerPort " + bwDebuggerPort + " is not used: the customArgEngine file already sets " + BW_DEBUGGER_PORT_PROPERTY );
+		}
+		insertBeforeClasspath( list, bwDebuggerArguments( bwDebuggerPort, customPropertyList ) );
 
 		result = list;
 
@@ -224,8 +230,68 @@ public class EngineLaunchConfigurator
 		}
 		return list;
 	}
-	
-	
-	
-	
+
+	/** The engine property that opens the BW debugger port that TIBCO Business Studio's BW debugger connects to. */
+	static final String BW_DEBUGGER_PORT_PROPERTY = "debugger.jmx.port.Main";
+
+	/** The engine property for how long, in seconds, the engine waits for each test's job. */
+	static final String TEST_PROCESS_TIMEOUT_PROPERTY = "bw.unit.processtimeout";
+
+	/** Each test's job wait while a BW debugger can hold a job at a breakpoint. */
+	static final int BW_DEBUGGER_TEST_PROCESS_TIMEOUT_SECONDS = 600;
+
+	/**
+	 * Returns the engine arguments for bwDebuggerPort: none when the port is 0 or less. Otherwise the BW debugger
+	 * port and a longer job wait for each test, leaving out any property that the customArgEngine file already sets.
+	 */
+	static List<String> bwDebuggerArguments( int bwDebuggerPort, List<String> customArguments )
+	{
+		List<String> arguments = new ArrayList<String>();
+		if( bwDebuggerPort <= 0 )
+		{
+			return arguments;
+		}
+		if( !isPropertySet( customArguments, BW_DEBUGGER_PORT_PROPERTY ) )
+		{
+			arguments.add( "-D" + BW_DEBUGGER_PORT_PROPERTY + "=" + bwDebuggerPort );
+		}
+		if( !isPropertySet( customArguments, TEST_PROCESS_TIMEOUT_PROPERTY ) )
+		{
+			arguments.add( "-D" + TEST_PROCESS_TIMEOUT_PROPERTY + "=" + BW_DEBUGGER_TEST_PROCESS_TIMEOUT_SECONDS );
+		}
+		return arguments;
+	}
+
+	/** Whether the arguments set the system property, as -D&lt;property&gt;=value. */
+	static boolean isPropertySet( List<String> arguments, String property )
+	{
+		if( arguments == null )
+		{
+			return false;
+		}
+		String prefix = "-D" + property + "=";
+		for( String argument : arguments )
+		{
+			if( argument != null && argument.trim().startsWith( prefix ) )
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Inserts the arguments among the JVM options: just before -classpath, or right after the java command if the
+	 * launch arguments have no -classpath.
+	 */
+	static void insertBeforeClasspath( List<String> launchArguments, List<String> arguments )
+	{
+		if( arguments.isEmpty() )
+		{
+			return;
+		}
+		int classpath = launchArguments.indexOf( "-classpath" );
+		launchArguments.addAll( classpath >= 0 ? classpath : Math.min( 1, launchArguments.size() ), arguments );
+	}
+
 }
