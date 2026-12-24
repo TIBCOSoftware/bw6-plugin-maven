@@ -78,7 +78,18 @@ public class BWTestMojo extends AbstractMojo {
     
     @Parameter( property = "customArgEngine"  )
     private String customArgEngine;
-    
+
+    /**
+     * Port for TIBCO Business Studio's BW debugger. When it is set, the test engine opens its BW debugger on this
+     * port and starts the application only after the debugger connects, so that the tests can be debugged with
+     * breakpoints and job data in Business Studio. The port listens on all network interfaces. The engine waits for
+     * the debugger without a time limit, so the goal waits engineStartupWaitTime plus 10 minutes for the engine to
+     * start, and each test's job wait becomes 600 seconds (the engine's bw.unit.processtimeout, which a
+     * customArgEngine file can still set). 0, the default, leaves the BW debugger off.
+     */
+    @Parameter( property = "bwDebuggerPort" , defaultValue = "0" )
+    private int bwDebuggerPort;
+
     @Parameter( property = "runESMTest" , defaultValue = "false" )
     private boolean runESMTest;
     
@@ -266,7 +277,14 @@ public class BWTestMojo extends AbstractMojo {
 		BWTestExecutor.INSTANCE.setIndependentComponentStartup(independentComponentStartup);
 
 		BWTestExecutor.INSTANCE.setCustomArgEngine(customArgEngine);
-    	
+
+		String bwDebuggerPortProblem = BWTestExecutor.bwDebuggerPortProblem(bwDebuggerPort, engineDebugPort);
+		if( bwDebuggerPortProblem != null )
+		{
+			throw new MojoExecutionException(bwDebuggerPortProblem);
+		}
+		BWTestExecutor.INSTANCE.setBwDebuggerPort(bwDebuggerPort);
+
 		BWTestConfig.INSTANCE.reset();
     	
     	BWTestConfig.INSTANCE.setTestSuiteName(testSuiteName);
